@@ -10,7 +10,7 @@ DEEPSEEK_API_KEY=XXXX
 NEWS_API_KEY=XXXX
 LLM_PROVIDER=deepseek
 
-Code also works with OPENROUTER_API_KEY and OPENAI_API_KEY, but most recently testeds with DEEPSEEK_API_KEY
+Code also works with OPENROUTER_API_KEY and OPENAI_API_KEY, but most recently tested with DEEPSEEK_API_KEY
 
 
 - Install dependencies: `npm ci`
