@@ -1,0 +1,20 @@
+{
+  "name": "langgraph-stock-analysis",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node tests/test-correlation.js && node tests/test-llm.js",
+    "docs:api": "documentation build \"*.js\" \"agents/**/*.js\" \"utils/**/*.js\" -f html -o docs/api",
+    "docs:api:md": "documentation build \"*.js\" \"agents/**/*.js\" \"utils/**/*.js\" -f md -o docs/api/index.md"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^1.0.7",
+    "documentation": "^14.0.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "jpeg-js": "^0.4.4",
+    "node-fetch": "^3.3.2",
+    "openai": "^4.15.0"
+  }
+}

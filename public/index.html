@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Stock Sentiment Analysis</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: Inter, Arial, sans-serif; padding: 24px; background:#f7fafc; color:#0f172a }
+    .container { max-width:900px; margin:0 auto }
+    header { display:flex; align-items:center; gap:12px }
+    input[type="text"] { padding:8px 10px; font-size:16px; width:220px }
+    button { padding:8px 12px; font-size:16px }
+    .row { display:flex; gap:16px; margin-top:16px }
+    .card { background:white; padding:16px; border-radius:8px; box-shadow:0 1px 4px rgba(2,6,23,0.08); flex:1 }
+    .wide { flex:2 }
+    .small { flex:1 }
+    .loading { color:#2563eb }
+    .news-item { border-bottom:1px solid #eee; padding:8px 0 }
+    .sent-pos { color:green } .sent-neg { color:red }
+    pre { background:#0b1220; color:#dbeafe; padding:12px; border-radius:6px; overflow:auto }
+    canvas { max-width:100%; height:220px }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>📈 Stock Sentiment Agent</h1>
+      <div style="margin-left:auto">Built with agents & langgraph</div>
+    </header>
+
+    <section style="margin-top:16px">
+      <label for="ticker">Ticker:</label>
+      <input id="ticker" type="text" placeholder="e.g., AAPL" />
+      <label style="margin-left:8px">Lookback days:</label>
+      <input id="lookback" type="number" value="30" style="width:80px" />
+      <button id="runBtn">Analyze</button>
+      <span id="status" style="margin-left:12px"></span>
+      <div id="runLink" style="margin-left:12px"></div>
+      <div id="statusDetails" style="margin-left:12px;color:#d97706;margin-top:6px"></div>
+    </section>
+
+    <div class="row" style="margin-top:20px">
+      <div class="card wide">
+        <h3>Summary</h3>
+        <div id="summary">—</div>
+        <h3 style="margin-top:12px">Price & Sentiment</h3>
+        <canvas id="priceChart"></canvas>
+        <table id="priceTable" style="width:100%;margin-top:8px;border-collapse:collapse"></table>
+      </div>
+
+      <div class="card small">
+        <h3>Daily Sentiment</h3>
+        <div id="dailyList" style="margin-top:8px"></div>
+        <h3 style="margin-top:12px">Latest News</h3>
+        <div id="newsList"></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:20px">
+      <h3>Raw Response</h3>
+      <pre id="raw">—</pre>
+    </div>
+  </div>
+
+  <script>
+    const runBtn = document.getElementById('runBtn');
+    const status = document.getElementById('status');
+    const summaryEl = document.getElementById('summary');
+    const rawEl = document.getElementById('raw');
+    const newsList = document.getElementById('newsList');
+    const dailyList = document.getElementById('dailyList');
+    const priceTable = document.getElementById('priceTable');
+
+    function drawLine(canvas, points, options={}){
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width = canvas.clientWidth; const h = canvas.height = canvas.clientHeight;
+      ctx.clearRect(0,0,w,h);
+      if(!points || points.length===0) return;
+      ctx.strokeStyle = options.color||'#2563eb'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      // handle nulls gracefully (break lines on null)
+      for(let i=0;i<points.length;i++){
+        const p = points[i];
+        if(p == null || p.y == null) { ctx.beginPath(); continue; }
+        const x = (i/(points.length-1||1))*(w-20)+10;
+        const ys = points.filter(pt=>pt && pt.y!=null).map(pt=>pt.y);
+        const minY = Math.min(...ys); const maxY = Math.max(...ys);
+        const y = h - 10 - ((p.y - minY) / ((maxY-minY)||1))*(h-20);
+        if(i===0 || points[i-1]==null || points[i-1].y==null) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+    }
+
+    // Draw a combined chart with two y-axes (left=price, right=sentiment)
+    function drawCombo(canvas, prices, daily, options={}){
+      if(!canvas || !Array.isArray(prices) || prices.length===0) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width = canvas.clientWidth; const h = canvas.height = Math.max(180, canvas.clientHeight);
+      ctx.clearRect(0,0,w,h);
+
+      // margins to allow axis labels
+      const m = {left:50, right:60, top:12, bottom:30};
+      const plotW = w - m.left - m.right; const plotH = h - m.top - m.bottom;
+
+      // price series
+      const priceVals = prices.map(p=>Number(p.close));
+      const pMin = Math.min(...priceVals); const pMax = Math.max(...priceVals);
+      const pPad = (pMax - pMin) * 0.08 || Math.max(1, Math.abs(pMax)*0.02);
+      const pLo = pMin - pPad; const pHi = pMax + pPad;
+
+      // sentiment mapped to price dates
+      const sentMap = (daily||[]).reduce((m,d)=>{ if(d && d.date) m[d.date]=Number(d.score); return m; }, {});
+      const sentVals = prices.map(p => (sentMap[p.date] !== undefined ? sentMap[p.date] : null));
+      const sValsNonNull = sentVals.filter(v=>v!=null);
+      const sMin = sValsNonNull.length ? Math.min(...sValsNonNull) : -1;
+      const sMax = sValsNonNull.length ? Math.max(...sValsNonNull) : 1;
+      const sPad = (sMax - sMin) * 0.08 || 0.1;
+      const sLo = sMin - sPad; const sHi = sMax + sPad;
+
+      // helper to map index->x and y for two axes
+      const xFor = i => m.left + (i/(prices.length-1||1))*plotW;
+      const yForPrice = v => m.top + (1 - ((v - pLo) / ((pHi - pLo)||1)))*plotH;
+      const yForSent = v => m.top + (1 - ((v - sLo) / ((sHi - sLo)||1)))*plotH;
+
+      // draw grid and axes
+      ctx.strokeStyle = '#e6eef6'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for(let i=0;i<=4;i++){ // horizontal grid lines
+        const y = m.top + (i/4)*plotH;
+        ctx.moveTo(m.left, y); ctx.lineTo(w - m.right, y);
+      }
+      ctx.stroke();
+
+      // left y-axis ticks (price)
+      ctx.fillStyle = '#0f172a'; ctx.font = '12px Inter, Arial'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      const pTicks = 4;
+      for(let i=0;i<=pTicks;i++){
+        const v = pLo + (i/pTicks)*(pHi - pLo);
+        const y = yForPrice(v);
+        ctx.fillText(v.toFixed(2), m.left - 8, y);
+      }
+      // left axis label
+      ctx.save(); ctx.translate(12, m.top + plotH/2); ctx.rotate(-Math.PI/2);
+      ctx.fillText(options.priceLabel || 'Price', 0, 0);
+      ctx.restore();
+
+      // right y-axis ticks (sentiment)
+      ctx.textAlign = 'left';
+      const sTicks = 4;
+      for(let i=0;i<=sTicks;i++){
+        const v = sLo + (i/sTicks)*(sHi - sLo);
+        const y = yForSent(v);
+        ctx.fillText(v.toFixed(2), w - m.right + 8, y);
+      }
+      // right axis label
+      ctx.save(); ctx.translate(w - 12, m.top + plotH/2); ctx.rotate(Math.PI/2);
+      ctx.fillText(options.sentLabel || 'Sentiment', 0, 0);
+      ctx.restore();
+
+      // x-axis labels (dates: start, mid, end)
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      const dates = prices.map(p=>p.date);
+      const xLabels = [0, Math.floor((prices.length-1)/2), prices.length-1];
+      xLabels.forEach(i=>{
+        const x = xFor(i);
+        const label = dates[i] || '';
+        ctx.fillText(label, x, h - m.bottom + 6);
+      });
+
+      // draw price line
+      ctx.beginPath(); ctx.lineWidth = 2; ctx.strokeStyle = options.priceColor || '#0ea5a4';
+      for(let i=0;i<prices.length;i++){
+        const v = priceVals[i]; const x = xFor(i); const y = yForPrice(v);
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+
+      // draw sentiment line (skip nulls)
+      ctx.beginPath(); ctx.lineWidth = 2; ctx.strokeStyle = options.sentColor || '#f97316';
+      let started=false;
+      for(let i=0;i<prices.length;i++){
+        const sv = sentVals[i]; if(sv==null){ started=false; continue; }
+        const x = xFor(i); const y = yForSent(sv);
+        if(!started){ ctx.moveTo(x,y); started=true; } else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+
+      // legend
+      const legX = m.left + 6; const legY = m.top + 6;
+      ctx.fillStyle = options.priceColor || '#0ea5a4'; ctx.fillRect(legX, legY, 10, 10); ctx.fillStyle='#0f172a'; ctx.textAlign='left'; ctx.fillText('Price', legX+16, legY+8);
+      ctx.fillStyle = options.sentColor || '#f97316'; ctx.fillRect(legX+72, legY, 10, 10); ctx.fillStyle='#0f172a'; ctx.fillText('Sentiment', legX+88, legY+8);
+    }
+
+    function renderResult(result){
+      const statusDetails = document.getElementById('statusDetails');
+      const issues = [];
+      try {
+        rawEl.textContent = JSON.stringify(result, null, 2);
+
+        if (!result) {
+          issues.push('Result is null or undefined');
+          statusDetails.innerHTML = issues.map(i=>`<div>${i}</div>`).join('');
+          summaryEl.textContent = 'No summary available.';
+          return;
+        }
+
+        // summary
+        if (typeof result.summary !== 'string' || !result.summary.trim()) {
+          issues.push('Summary missing or invalid');
+        }
+        summaryEl.textContent = result.summary || 'No summary available.';
+
+        // Price table
+        const prices = Array.isArray(result.priceHistory) ? result.priceHistory : null;
+        if (!prices) {
+          issues.push('priceHistory is missing or not an array');
+          priceTable.innerHTML = '<div>No price data available</div>';
+        } else if (prices.length === 0) {
+          issues.push('priceHistory is empty');
+          priceTable.innerHTML = '<div>No price data available</div>';
+        } else {
+          priceTable.innerHTML = '<thead><tr><th>Date</th><th>Close</th></tr></thead>' +
+            '<tbody>' + prices.map(p=>`<tr><td>${p.date}</td><td>${p.close}</td></tr>`).join('') + '</tbody>';
+          // validate sample values
+          const sample = prices[prices.length - 1];
+          if (!sample || !Number.isFinite(sample.close)) issues.push('priceHistory contains invalid close values');
+
+          // Price chart (and combined chart if sentiment exists)
+          const priceCanvas = document.getElementById('priceChart');
+          // if daily sentiment exists and has values, draw combined chart; otherwise draw price only
+          const daily = Array.isArray(result.dailySentiment) ? result.dailySentiment : null;
+          if (daily && daily.length>0) {
+            // draw combined price+sentiment overlay with secondary axis
+            drawCombo(priceCanvas, prices, daily, { priceColor:'#0ea5a4', sentColor:'#f97316', priceLabel:'Price (USD)', sentLabel:'Sentiment' });
+          } else {
+            drawLine(priceCanvas, prices.map(p=>({y:p.close})), {color:'#0ea5a4'});
+          }
+        }
+
+        // Daily sentiment (list only)
+        const daily = Array.isArray(result.dailySentiment) ? result.dailySentiment : null;
+        if (!daily) {
+          issues.push('dailySentiment is missing or not an array');
+          dailyList.innerHTML = '<div>No daily sentiment available</div>';
+        } else if (daily.length === 0) {
+          issues.push('dailySentiment is empty');
+          dailyList.innerHTML = '<div>No daily sentiment available</div>';
+        } else {
+          // validate sample
+          const s = daily[0];
+          if (!s || !Number.isFinite(s.score)) issues.push('dailySentiment contains invalid score values');
+          // sort daily by date (ascending). gracefully handle missing/invalid dates
+          daily.sort((a,b) => {
+            if(!a || !a.date) return 1;
+            if(!b || !b.date) return -1;
+            const da = new Date(a.date);
+            const db = new Date(b.date);
+            return da - db;
+          });
+
+          dailyList.innerHTML = daily.map(d=>`<div>${d.date}: <strong>${(Number.isFinite(d.score)?d.score.toFixed(2):String(d.score))}</strong></div>`).join('');
+        }
+
+        // News
+        const news = Array.isArray(result.newsArticles) ? result.newsArticles : null;
+        if (!news) {
+          issues.push('newsArticles is missing or not an array');
+          newsList.innerHTML = '<div>No news available</div>';
+        } else {
+          newsList.innerHTML = news.map(a=>{
+            const cls = (a.sentiment >= 0) ? 'sent-pos' : 'sent-neg';
+            const sent = (a && typeof a.sentiment === 'number' && a.sentiment.toFixed) ? a.sentiment.toFixed(2) : (a.sentiment ?? '—');
+            const conf = (a && typeof a.confidence === 'number' && a.confidence.toFixed) ? a.confidence.toFixed(2) : (a.confidence ?? '—');
+            return `<div class="news-item"><div><strong>${a.title}</strong></div><div>${a.description||''}</div><div class="${cls}">Sentiment: ${sent} (conf ${conf})</div></div>`;
+          }).join('');
+        }
+
+        // metrics diagnostics
+        if (result.metrics && ('correlation_3d' in result.metrics) && result.metrics.correlation_3d === null) {
+          issues.push('metrics.correlation_3d is null (insufficient paired samples to compute correlation)');
+        }
+
+        statusDetails.innerHTML = issues.length ? issues.map(i=>`<div>${i}</div>`).join('') : '';
+        if (issues.length) console.warn('renderResult issues:', issues);
+      } catch (e) {
+        statusDetails.innerText = `Render failed: ${e.message}`;
+        console.error('renderResult failed', e);
+      }
+    }
+
+    async function analyze(){
+      const ticker = document.getElementById('ticker').value.trim();
+      const lookback = Number(document.getElementById('lookback').value||30);
+      if(!ticker) { alert('Please enter a ticker'); return; }
+      status.textContent = 'Running…'; status.className='loading';
+      try{
+        const res = await fetch('/api/analyze',{ method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ ticker, lookbackDays: lookback }) });
+        // if non-OK, surface status + response body
+        if(!res.ok){
+          const txt = await res.text();
+          // try to parse JSON body with an "error" field
+          let parsedMsg = txt;
+          try{ const j = JSON.parse(txt); if (j && j.error) parsedMsg = j.error; }catch(e){}
+          throw new Error(`HTTP ${res.status} ${res.statusText} - ${parsedMsg || '(no message)'}`);
+        }
+        // parse JSON but give a helpful error if parsing fails
+        let data;
+        try{
+          data = await res.json();
+        }catch(parseErr){
+          const txt = await res.text().catch(()=>'(no body)');
+          throw new Error(`Invalid JSON response from server: ${parseErr.message}. Body: ${txt}`);
+        }
+        renderResult(data);
+        status.textContent = 'Done ✓'; status.className='';
+        if(data && data.runId){
+          const runLink = document.getElementById('runLink');
+          runLink.innerHTML = `<a href="/runs/${data.runId}/" target="_blank">Open run results (runId: ${data.runId})</a>`;
+        }
+      }catch(e){
+        status.textContent = 'Error'; status.className='';
+        const msg = e && e.message ? e.message : String(e || 'Unknown error');
+        const detailsEl = document.getElementById('statusDetails');
+        detailsEl.textContent = msg;
+        console.error('analyze failed', e);
+        alert('Error: '+msg);
+      }
+    }
+
+    runBtn.addEventListener('click', analyze);
+
+    // allow enter key
+    document.getElementById('ticker').addEventListener('keypress', (e)=>{ if(e.key==='Enter') analyze(); });
+  </script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+site_name: sample_app Documentation
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - API: api/index.md
+theme:
+  name: material
